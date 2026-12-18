@@ -1,14 +1,10 @@
-﻿using SteamKit2;
+using SteamKit2;
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Security.Cryptography;
-using System.Text;
 using System.Threading.Tasks;
 using System.Text.Json;
 using SteamKit2.Authentication;
-using System.Globalization;
-using common.utils;
 
 namespace gen.emu.cfg.SteamNetwork;
 
@@ -17,23 +13,9 @@ public class Auth
   private static Auth? _instance;
   public static Auth Instance => _instance ??= new Auth();
 
-  const string CRED_FILENAME_GUARD_DATA = "guard";
-  const string CRED_FILENAME_REFRESH_TOKEN = "refresh_tk";
-  const string CRED_FILENAME_ACCOUNT_NAME = "acname";
-
-  const string SALT = "9enFFFe40FFFcf9"; // gen.emu.cfg
-  const string CRED_FILE_PASSWORD =
-    @"g9qg6DEamBB8zzjMSnDSeUQcd6599hLwv0rEDtJGRDo53fhoDLW0EVKFvTWXkfXQ9aMqOwLCDNBN3qhT3mGAsBOapnUxU6XioYiaL";
-
-  const string CREDS_FOLDER_NAME = @"credentials";
-
-  // when this is true, the Steam Guard JWT and the refresh token/JWT (which are stored for later logins) will expire in ~7 months
-  // Steam Guard JWT is used in later logins to avoid triggering the email/2FA again
-  // refresh token/JWT is used in later logins as a substitute for the password, so the user doesn't have re-enter it again
-  const bool PERSISTENT_LOGIN = true;
+  // Keep session tokens in memory only. Nothing is persisted between program runs.
+  const bool PERSISTENT_LOGIN = false;
   const int MAX_LOGIN_ATTEMPTS = 3;
-
-  string creds_base_dir = CREDS_FOLDER_NAME;
 
   readonly TimeSpan MaxReconnectDelay = TimeSpan.FromSeconds(10);
 
@@ -51,9 +33,9 @@ public class Auth
   string? password;
   bool anonUser;
 
-  string? storedRefreshToken;
-  string? storedAccountName;
-  string? storedGuardData;
+  string? sessionRefreshToken;
+  string? sessionAccountName;
+  string? sessionGuardData;
 
 
   public SteamUser GetSteamUser => isRunning ? steamUser : throw new InvalidOperationException("Not logged in");
@@ -66,11 +48,41 @@ public class Auth
       return;
     }
 
-    creds_base_dir = Path.Combine(baseFolder, CREDS_FOLDER_NAME);
+    // Remove credentials created by older versions so they are not left on disk.
+    // These are the only files this authentication class used in the credentials folder.
+    var legacyCredentialsDirectory = Path.Combine(baseFolder, "credentials");
+    if (!Directory.Exists(legacyCredentialsDirectory))
+    {
+      return;
+    }
 
-    TryReadCredFile(CRED_FILENAME_REFRESH_TOKEN, out storedRefreshToken);
-    TryReadCredFile(CRED_FILENAME_ACCOUNT_NAME, out storedAccountName);
-    TryReadCredFile(CRED_FILENAME_GUARD_DATA, out storedGuardData);
+    foreach (var filename in new[] { "refresh_tk", "acname", "guard" })
+    {
+      var filepath = Path.Combine(legacyCredentialsDirectory, filename);
+      try
+      {
+        if (File.Exists(filepath))
+        {
+          File.Delete(filepath);
+        }
+      }
+      catch
+      {
+        // Authentication remains non-persistent even if legacy-file cleanup fails.
+      }
+    }
+
+    try
+    {
+      if (!Directory.EnumerateFileSystemEntries(legacyCredentialsDirectory).Any())
+      {
+        Directory.Delete(legacyCredentialsDirectory);
+      }
+    }
+    catch
+    {
+      // Do not make login dependent on cleanup of old files.
+    }
   }
 
   public async Task<SteamUser.LoggedOnCallback> LoginAsync(string? username, string? password, bool anon = false)
@@ -153,151 +165,11 @@ public class Auth
 
     username = null;
     password = null;
+    sessionRefreshToken = null;
+    sessionAccountName = null;
+    sessionGuardData = null;
     anonUser = false;
   }
-
-
-  string EncryptString(string inputString, string password)
-  {
-    // generate a Key and initialization vector from the password
-    using var aes = Aes.Create();
-    // key size of 256 bits
-    aes.KeySize = 256;
-    aes.BlockSize = 128;
-    aes.Key = Rfc2898DeriveBytes.Pbkdf2(
-      password,
-      Encoding.UTF8.GetBytes(SALT),
-      10000, // iterations count
-      HashAlgorithmName.SHA512,
-      aes.KeySize / 8
-    );
-    aes.IV = Rfc2898DeriveBytes.Pbkdf2(
-      password,
-      Encoding.UTF8.GetBytes(SALT),
-      10000, // iterations count
-      HashAlgorithmName.SHA512,
-      aes.BlockSize / 8
-    );
-
-    using var memoryStream = new MemoryStream();
-    // write the initialization vector
-    memoryStream.Write(aes.IV, 0, aes.IV.Length);
-
-    using var cryptoStream = new CryptoStream(memoryStream, aes.CreateEncryptor(), CryptoStreamMode.Write);
-    var strBytes = Encoding.UTF8.GetBytes(inputString);
-    var compressedData = Utils.CompressData(strBytes);
-
-    // write the compressed data length first so we know how to read back
-    var lengthPrefix = BitConverter.GetBytes(compressedData.Length);
-    cryptoStream.Write(lengthPrefix, 0, lengthPrefix.Length);
-    // write the compressed data
-    cryptoStream.Write(compressedData, 0, compressedData.Length);
-    // finalize encryption
-    cryptoStream.FlushFinalBlock();
-
-    return Convert.ToBase64String(memoryStream.ToArray());
-  }
-
-  string DecryptString(string encryptedCompressedDataBase64, string password)
-  {
-    // generate a Key and initialization vector from the password
-    using var aes = Aes.Create();
-    // key size of 256 bits
-    aes.KeySize = 256;
-    aes.BlockSize = 128;
-    aes.Key = Rfc2898DeriveBytes.Pbkdf2(
-      password,
-      Encoding.UTF8.GetBytes(SALT),
-      10000, // iterations count
-      HashAlgorithmName.SHA512,
-      aes.KeySize / 8
-    );
-
-    var encryptedCompressedData = Convert.FromBase64String(encryptedCompressedDataBase64);
-    using var memoryStream = new MemoryStream(encryptedCompressedData);
-    // read the IV first
-    byte[] iv = new byte[aes.BlockSize / 8];
-    for (int idx = 0; idx < iv.Length;)
-    {
-      var bytesRead = memoryStream.Read(iv, idx, iv.Length - idx);
-      if (bytesRead == 0)
-      {
-        throw new InvalidOperationException($"Invalid IV length: expected={iv.Length}, read={idx}");
-      }
-      idx += bytesRead;
-    }
-    aes.IV = iv;
-
-    using var cryptoStream = new CryptoStream(memoryStream, aes.CreateDecryptor(), CryptoStreamMode.Read);
-
-    // read length of compressed data
-    byte[] lengthPrefix = new byte[sizeof(int)];
-    for (int idx = 0; idx < lengthPrefix.Length;)
-    {
-      var bytesRead = cryptoStream.Read(lengthPrefix, idx, lengthPrefix.Length - idx);
-      if (bytesRead == 0)
-      {
-        throw new InvalidOperationException($"Invalid data length prefix: expected={lengthPrefix.Length}, read={idx}");
-      }
-      idx += bytesRead;
-    }
-    int compressedDataLength = BitConverter.ToInt32(lengthPrefix, 0);
-
-    // read compressed data
-    byte[] compressedData = new byte[compressedDataLength];
-    for (int idx = 0; idx < compressedData.Length;)
-    {
-      var bytesRead = cryptoStream.Read(compressedData, idx, compressedData.Length - idx);
-      if (bytesRead == 0)
-      {
-        throw new InvalidOperationException($"Invalid data length: expected={compressedData.Length}, read={idx}");
-      }
-      idx += bytesRead;
-    }
-
-    var data = Utils.DecompressData(compressedData);
-    return Encoding.UTF8.GetString(data);
-  }
-
-  void TryReadCredFile(string filename, out string? result)
-  {
-    try
-    {
-      var credFilepath = Path.Combine(creds_base_dir, filename);
-      if (!File.Exists(credFilepath))
-      {
-        result = null;
-        return;
-      }
-
-      result = DecryptString(File.ReadAllText(credFilepath), $"{CRED_FILE_PASSWORD}/{filename}");
-    }
-    catch
-    {
-      result = null;
-    }
-  }
-
-  void TryWriteCredFile(string filename, string? data)
-  {
-    if (string.IsNullOrEmpty(data))
-    {
-      return;
-    }
-
-    try
-    {
-      Directory.CreateDirectory(creds_base_dir);
-      var credFilepath = Path.Combine(creds_base_dir, filename);
-      var result = EncryptString(data, $"{CRED_FILE_PASSWORD}/{filename}");
-      File.WriteAllText(credFilepath, result, Utils.Utf8EncodingNoBom);
-    }
-    catch
-    {
-
-    }
-  }
-
 
 
   async Task<AuthPollResult?> AttemptCleanLogin(string? guardData)
@@ -314,7 +186,7 @@ public class Auth
       Password = password,
       IsPersistentSession = PERSISTENT_LOGIN,
 
-      // See NewGuardData comment below
+      // Any guard data is kept in memory only for this process.
       GuardData = guardData,
 
       /// <see cref="UserConsoleAuthenticator"/> is the default authenticator implemention provided by SteamKit
@@ -336,31 +208,13 @@ public class Auth
       throw new InvalidOperationException("Empty auth response");
     }
 
-    if (!string.IsNullOrEmpty(pollResponse.NewGuardData))
-    {
-      // When using certain two factor methods (such as email 2fa), guard data may be provided by Steam
-      // for use in future authentication sessions to avoid triggering 2FA again (this works similarly to the old sentry file system).
-      // Do note that this guard data is also a JWT token and has an expiration date.
-      storedGuardData = pollResponse.NewGuardData;
-      TryWriteCredFile(CRED_FILENAME_GUARD_DATA, storedGuardData);
-    }
-
-    if (!string.IsNullOrEmpty(pollResponse.RefreshToken))
-    {
-      storedRefreshToken = pollResponse.RefreshToken;
-      TryWriteCredFile(CRED_FILENAME_REFRESH_TOKEN, storedRefreshToken);
-    }
-
-    if (!string.IsNullOrEmpty(pollResponse.AccountName))
-    {
-      storedAccountName = pollResponse.AccountName;
-      TryWriteCredFile(CRED_FILENAME_ACCOUNT_NAME, storedAccountName);
-    }
-    else if (!string.IsNullOrEmpty(username))
-    {
-      storedAccountName = username;
-      TryWriteCredFile(CRED_FILENAME_ACCOUNT_NAME, storedAccountName);
-    }
+    // Keep the short-lived session data in memory for reconnects only.
+    // It is never written to disk and is discarded when the process exits.
+    sessionGuardData = pollResponse.NewGuardData;
+    sessionRefreshToken = pollResponse.RefreshToken;
+    sessionAccountName = !string.IsNullOrEmpty(pollResponse.AccountName)
+      ? pollResponse.AccountName
+      : username;
   }
 
 
@@ -389,15 +243,16 @@ public class Auth
 
   async Task RealLogin()
   {
-    if (string.IsNullOrEmpty(storedRefreshToken)) // if we don't have a previous refresh token to use for later logins
+    if (string.IsNullOrEmpty(sessionRefreshToken))
     {
       try
       {
-        var pollResponse = await AttemptCleanLogin(storedGuardData).ConfigureAwait(false);
+        var pollResponse = await AttemptCleanLogin(sessionGuardData).ConfigureAwait(false);
         StoreNewLoginData(pollResponse);
       }
       catch (Exception e)
       {
+        password = null;
         activeLogin.TrySetException(e);
         attemptingConnection = false;
         loginAttempts = MAX_LOGIN_ATTEMPTS;
@@ -406,34 +261,25 @@ public class Auth
       }
     }
 
-    if (string.IsNullOrEmpty(storedAccountName))
+    if (string.IsNullOrEmpty(sessionAccountName) || string.IsNullOrEmpty(sessionRefreshToken))
     {
-      if (string.IsNullOrEmpty(username)) // if we also don't have a username
-      {
-        activeLogin.TrySetException(new InvalidOperationException("Stored username is empty"));
-        attemptingConnection = false;
-        loginAttempts = MAX_LOGIN_ATTEMPTS;
-        Client.Instance.GetSteamClient.Disconnect();
-        return;
-      }
-
-      storedAccountName = username;
-      TryWriteCredFile(CRED_FILENAME_ACCOUNT_NAME, storedAccountName);
+      activeLogin.TrySetException(new InvalidOperationException("Steam authentication did not return a usable session token"));
+      attemptingConnection = false;
+      loginAttempts = MAX_LOGIN_ATTEMPTS;
+      Client.Instance.GetSteamClient.Disconnect();
+      return;
     }
 
-    // parse the JWT access token to see the scope and expiration date.
-    //ParseJsonWebToken(storedRefreshToken, nameof(storedRefreshToken));
-    //ParseJsonWebToken(storedGuardData, nameof(storedGuardData));
-
-    // Logon to Steam with the access token we have received
-    // Note that we are using RefreshToken for logging on here
+    // Log on using the in-memory session token. SteamKit is explicitly told not to remember it.
     steamUser.LogOn(new SteamUser.LogOnDetails
     {
-      Username = storedAccountName,
-      AccessToken = storedRefreshToken,
-      ShouldRememberPassword = PERSISTENT_LOGIN, // If you set IsPersistentSession to true, this also must be set to true for it to work correctly
+      Username = sessionAccountName,
+      AccessToken = sessionRefreshToken,
+      ShouldRememberPassword = false,
     });
   }
+
+
 
   void OnLoggedOn(SteamUser.LoggedOnCallback callback)
   {
@@ -459,6 +305,7 @@ public class Auth
     // servers from the Steam Directory.
     Client.Instance.TryWriteLastCellId(callback.CellID);
 
+    password = null;
     activeLogin.TrySetResult(callback);
   }
 
@@ -476,9 +323,9 @@ public class Auth
         // next attempts are done with a clean state in case we have bad credentials from last attempt
         if (!anonUser)
         {
-          storedRefreshToken = null;
-          storedAccountName = null;
-          storedGuardData = null;
+          sessionRefreshToken = null;
+          sessionAccountName = null;
+          sessionGuardData = null;
         }
         attemptingConnection = true;
         // initiate the connection again

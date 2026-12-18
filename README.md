@@ -2,7 +2,7 @@
 A rewrite of the [generate_emu_config](https://gitlab.com/Mr_Goldberg/goldberg_emulator/-/tree/master/scripts) tool by Mr.Goldberg in C#, credits to them for the original tool.  
 
 ## Changes
-* Login credentials are retained for later login attempts inside the folder `credentials/`, avoiding the need to login each time the tool is used
+* Steam username and password are requested interactively on every online run; password input is hidden and credentials/session tokens are not persisted between runs
 * Generate all possbile schemas for [Achievement Watcher](https://github.com/xan105/Achievement-Watcher) by xan105
 * Automatically find the IDs of top reviewers and use them to query for the stats/achievements schema
 * Extend built-in owners IDs by adding them to a file called `top_owners_ids.txt`, each ID on a separate line

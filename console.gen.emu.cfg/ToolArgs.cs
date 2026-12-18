@@ -1,4 +1,4 @@
-﻿using CommandLine;
+using CommandLine;
 using CommandLine.Text;
 using System.Globalization;
 using System.Text;
@@ -14,14 +14,6 @@ public class ToolArgs
   // https://github.com/commandlineparser/commandline
   public class Options
   {
-    [Option('u', "uname", Default = null, Required = false,
-      HelpText = "login unsername")]
-    public string? Username { get; private set; } = null;
-
-    [Option('p', "upass", Default = null, Required = false,
-      HelpText = "login password")]
-    public string? Password { get; private set; } = null;
-
     [Option("anon", Default = false, Required = false,
       HelpText = "login as an anonymous account, these have very limited access and cannot get all app details")]
     public bool AnonLogin { get; private set; }

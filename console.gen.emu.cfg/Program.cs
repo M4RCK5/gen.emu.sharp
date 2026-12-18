@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Text;
 using System.Globalization;
 using gen.emu.types.Models;
@@ -166,10 +166,73 @@ async Task OnlineLoginAsync()
   // otherwise we won't get any callbacks/callresults
   UserStatsCustomHandler.RegisterHandler(Client.Instance.GetSteamClient);
 
-  var res = await Auth.Instance.LoginAsync(ToolArgs.Instance.GetOptions.Username, ToolArgs.Instance.GetOptions.Password, ToolArgs.Instance.GetOptions.AnonLogin).ConfigureAwait(false);
+  string? username = null;
+  string? password = null;
+
+  if (!ToolArgs.Instance.GetOptions.AnonLogin)
+  {
+    Console.Write("Steam username: ");
+    username = Console.ReadLine();
+
+    while (string.IsNullOrWhiteSpace(username))
+    {
+      Console.Write("Steam username cannot be empty. Try again: ");
+      username = Console.ReadLine();
+    }
+
+    Console.Write("Steam password: ");
+    password = ReadHiddenPassword();
+
+    while (string.IsNullOrEmpty(password))
+    {
+      Console.Write("Steam password cannot be empty. Try again: ");
+      password = ReadHiddenPassword();
+    }
+  }
+
+  try
+  {
+    await Auth.Instance.LoginAsync(username, password, ToolArgs.Instance.GetOptions.AnonLogin).ConfigureAwait(false);
+  }
+  finally
+  {
+    password = null;
+  }
 
   Log.Instance.Write(Log.Kind.Info, "Connected!");
 
+}
+
+string ReadHiddenPassword()
+{
+  var password = new StringBuilder();
+
+  while (true)
+  {
+    var key = Console.ReadKey(intercept: true);
+
+    if (key.Key == ConsoleKey.Enter)
+    {
+      Console.WriteLine();
+      break;
+    }
+
+    if (key.Key == ConsoleKey.Backspace)
+    {
+      if (password.Length > 0)
+      {
+        password.Length--;
+      }
+      continue;
+    }
+
+    if (!char.IsControl(key.KeyChar))
+    {
+      password.Append(key.KeyChar);
+    }
+  }
+
+  return password.ToString();
 }
 
 async Task GetAllAppInfoAsync(AppInfoModel appModel)
